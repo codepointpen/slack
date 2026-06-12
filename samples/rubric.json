@@ -1,0 +1,30 @@
+{
+  "assignment": "Recursion explanation short answer",
+  "criteria": [
+    {
+      "name": "Base case",
+      "points": 4,
+      "description": "Student explains that a base case stops recursion and prevents infinite calls.",
+      "keywords": ["base", "case", "stop", "prevents", "infinite"]
+    },
+    {
+      "name": "Recursive progress",
+      "points": 4,
+      "description": "Student explains that each recursive step works on a smaller subproblem or moves closer to the base case.",
+      "keywords": ["recursive", "step", "smaller", "subproblem", "closer"]
+    },
+    {
+      "name": "Call stack reasoning",
+      "points": 3,
+      "description": "Student traces or describes how calls are added to and resolved from the call stack.",
+      "keywords": ["call", "stack", "trace", "return"]
+    },
+    {
+      "name": "Clarity and example",
+      "points": 4,
+      "description": "Student uses a clear example and explains why the approach works.",
+      "keywords": ["example", "because", "works", "explain"]
+    }
+  ]
+}
+

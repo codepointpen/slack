@@ -1,0 +1,2 @@
+Recursion is when a function calls itself. For example, factorial can call factorial of a smaller number. The recursive step gets closer to the answer each time. However, the answer does not clearly explain the base case or show how calls return from the call stack.
+

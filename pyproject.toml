@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "second-brain-ta"
+version = "0.1.0"
+description = "Slack agent prototype for TA training, rubric grading, and course artifact generation."
+requires-python = ">=3.10"
+readme = "README.md"
+authors = [
+  { name = "Second Brain TA Hackathon Team" }
+]
+
+[project.optional-dependencies]
+slack = [
+  "python-dotenv>=1.0.1",
+  "slack-bolt>=1.23.0",
+  "slack-sdk>=3.33.0"
+]
+dev = [
+  "pytest>=8.0.0"
+]
+
+[tool.setuptools.packages.find]
+include = ["second_brain_ta*"]
+
