@@ -1,4 +1,4 @@
-# Second Brain TA
+# Second Brain TA!
 
 Second Brain TA is a Slack-native teaching assistant agent for instructors and TAs.
 It has three demo-ready workflows:
