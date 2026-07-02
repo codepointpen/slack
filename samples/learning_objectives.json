@@ -1,31 +1,103 @@
 {
   "course": "Intro Computer Science",
-  "topic": "Recursion",
-  "objectives": [
-    {
-      "id": "LO1",
-      "text": "Explain why a recursive solution needs a base case.",
-      "keywords": ["recursive", "base", "case", "stop"],
-      "weight": 1.2
+  "topics": {
+    "recursion": {
+      "label": "Recursion",
+      "objectives": [
+        {
+          "id": "LO1",
+          "text": "Explain why a recursive solution needs a base case.",
+          "keywords": ["recursive", "base", "case", "stop"],
+          "weight": 1.2
+        },
+        {
+          "id": "LO2",
+          "text": "Describe how the recursive case makes progress on a smaller subproblem.",
+          "keywords": ["recursive", "case", "progress", "smaller", "subproblem"],
+          "weight": 1.2
+        },
+        {
+          "id": "LO3",
+          "text": "Trace the call stack for a small recursive example.",
+          "keywords": ["trace", "call", "stack", "example"],
+          "weight": 1.0
+        },
+        {
+          "id": "LO4",
+          "text": "Identify common mistakes such as missing base cases or non-shrinking inputs.",
+          "keywords": ["mistakes", "missing", "base", "shrinking", "input"],
+          "weight": 1.0
+        }
+      ]
     },
-    {
-      "id": "LO2",
-      "text": "Describe how the recursive case makes progress on a smaller subproblem.",
-      "keywords": ["recursive", "case", "progress", "smaller", "subproblem"],
-      "weight": 1.2
+    "arrays": {
+      "label": "Arrays",
+      "objectives": [
+        {
+          "id": "A1",
+          "text": "Explain how arrays store elements and why index access is constant time.",
+          "keywords": ["array", "index", "elements", "constant", "memory"],
+          "weight": 1.2
+        },
+        {
+          "id": "A2",
+          "text": "Describe tradeoffs between arrays and other collection structures.",
+          "keywords": ["tradeoff", "fixed", "size", "insert", "delete"],
+          "weight": 1.0
+        },
+        {
+          "id": "A3",
+          "text": "Walk through a small example that reads or updates array values.",
+          "keywords": ["example", "read", "update", "values"],
+          "weight": 1.0
+        }
+      ]
     },
-    {
-      "id": "LO3",
-      "text": "Trace the call stack for a small recursive example.",
-      "keywords": ["trace", "call", "stack", "example"],
-      "weight": 1.0
+    "linked-lists": {
+      "label": "Linked Lists",
+      "objectives": [
+        {
+          "id": "L1",
+          "text": "Explain how nodes and pointers connect elements in a linked list.",
+          "keywords": ["node", "pointer", "next", "head"],
+          "weight": 1.2
+        },
+        {
+          "id": "L2",
+          "text": "Compare insertion or deletion costs in linked lists versus arrays.",
+          "keywords": ["insert", "delete", "cost", "array"],
+          "weight": 1.0
+        },
+        {
+          "id": "L3",
+          "text": "Trace traversal through a short linked list example.",
+          "keywords": ["trace", "traverse", "example", "current"],
+          "weight": 1.0
+        }
+      ]
     },
-    {
-      "id": "LO4",
-      "text": "Identify common mistakes such as missing base cases or non-shrinking inputs.",
-      "keywords": ["mistakes", "missing", "base", "shrinking", "input"],
-      "weight": 1.0
+    "sorting": {
+      "label": "Sorting",
+      "objectives": [
+        {
+          "id": "S1",
+          "text": "Explain what it means for a sorting algorithm to be correct.",
+          "keywords": ["correct", "order", "compare", "sorted"],
+          "weight": 1.0
+        },
+        {
+          "id": "S2",
+          "text": "Describe time or space complexity for at least one sorting approach.",
+          "keywords": ["time", "space", "complexity", "approach"],
+          "weight": 1.2
+        },
+        {
+          "id": "S3",
+          "text": "Walk through a small example showing how a sort rearranges values.",
+          "keywords": ["example", "swap", "compare", "values"],
+          "weight": 1.0
+        }
+      ]
     }
-  ]
+  }
 }
-

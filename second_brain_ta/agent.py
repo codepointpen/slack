@@ -4,34 +4,42 @@ import os
 import re
 from pathlib import Path
 
+from .backends import EvaluationBackend, create_backend_from_environment
+from .env_loader import load_dotenv
 from .core import (
-    evaluate_teaching,
     format_grade_report,
     format_teaching_evaluation,
     generate_course_artifact,
-    load_learning_objectives,
+    load_objective_catalog,
     load_rubric,
+    objectives_from_text,
 )
+from .disciplines import normalize_discipline
 from .models import LearningObjective, RubricCriterion
 
 
 class SecondBrainTA:
     def __init__(
         self,
-        objectives: tuple[LearningObjective, ...],
+        objective_catalog: dict[str, tuple[LearningObjective, ...]],
         rubric: tuple[RubricCriterion, ...],
+        backend: EvaluationBackend | None = None,
     ) -> None:
-        self.objectives = objectives
+        self.objective_catalog = objective_catalog
         self.rubric = rubric
+        self.backend = backend or create_backend_from_environment(objective_catalog)
 
     @classmethod
     def from_environment(cls) -> "SecondBrainTA":
+        load_dotenv()
         root = Path(__file__).resolve().parents[1]
         objectives_path = Path(os.getenv("SECOND_BRAIN_DEFAULT_OBJECTIVES", root / "samples" / "learning_objectives.json"))
         rubric_path = Path(os.getenv("SECOND_BRAIN_DEFAULT_RUBRIC", root / "samples" / "rubric.json"))
+        objective_catalog = load_objective_catalog(objectives_path)
         return cls(
-            objectives=load_learning_objectives(objectives_path),
+            objective_catalog=objective_catalog,
             rubric=load_rubric(rubric_path),
+            backend=create_backend_from_environment(objective_catalog),
         )
 
     def handle(self, message: str) -> str:
@@ -50,35 +58,69 @@ class SecondBrainTA:
             return self._handle_generate(f"assignment :: topic={rest or 'course concept'}")
         return (
             "I can help with `teach`, `grade`, or `generate`.\n\n"
-            "Example: `teach recursion :: A recursive function needs a base case...`"
+            "Example: `teach discipline=arts chiaroscuro :: Caravaggio used strong light-dark contrast...`"
         )
 
     def help_text(self) -> str:
+        backend_mode = os.getenv("SECOND_BRAIN_EVAL_BACKEND", "hybrid")
         return (
             "*Second Brain TA commands*\n"
-            "- `teach <topic> :: <your explanation>` - I act as a mock student and find knowledge gaps.\n"
-            "- `grade :: <student answer>` - I apply the sample rubric and draft feedback.\n"
-            "- `generate <assignment|lab|quiz|lesson> :: topic=<topic>; objectives=<comma-separated objectives>` - I draft course materials.\n\n"
+            "- `teach <topic> :: <your explanation>` - mock-student evaluation with knowledge gaps.\n"
+            "- `teach <topic> :: discipline=arts; objectives=technique, context; <explanation>` - cross-discipline topics.\n"
+            "- `grade :: <student answer>` or `grade :: discipline=history; topic=WWI; <answer>` - rubric grading.\n"
+            "- `generate <assignment|lab|quiz|lesson> :: topic=<topic>; discipline=<field>; objectives=<list>`\n\n"
+            f"*Evaluation backend:* `{backend_mode}` (rules offline, hybrid/llm when `OPENAI_API_KEY` is set)\n\n"
             "*Demo examples*\n"
             "- `teach recursion :: Recursion needs a base case and a recursive case that gets closer to it.`\n"
-            "- `grade :: The answer mentions recursive calls but does not describe a base case.`\n"
-            "- `generate lab :: topic=recursion; objectives=base case, recursive case, stack frames`"
+            "- `teach chiaroscuro :: discipline=arts; Caravaggio used dramatic light-dark contrast to create depth.`\n"
+            "- `grade :: discipline=biology; topic=mitosis; The cell duplicates chromosomes before dividing.`\n"
+            "- `generate lesson :: topic=impressionism; discipline=arts; objectives=color, light, brushwork`"
         )
 
     def _handle_teach(self, rest: str) -> str:
-        topic, explanation = _split_double_colon(rest, default_left="course concept")
+        topic_part, explanation_part = _split_double_colon(rest, default_left="course concept")
+        topic_fields, topic = parse_topic_part(topic_part)
+        explanation_fields, explanation = extract_inline_fields(explanation_part)
+        fields = {**topic_fields, **explanation_fields}
+        discipline = normalize_discipline(fields.get("discipline"))
+        explicit_objectives = objectives_from_text(fields.get("objectives", ""))
+
         if not explanation:
-            return "Use `teach <topic> :: <your explanation>` so I can evaluate what you taught me."
-        objectives = _filter_objectives(self.objectives, topic) or self.objectives
-        result = evaluate_teaching(explanation, objectives, topic=topic)
+            return (
+                "Use `teach <topic> :: <your explanation>` so I can evaluate what you taught me.\n"
+                "Optional: `discipline=arts; objectives=technique, context; <explanation>`"
+            )
+
+        objectives = self.backend.suggest_objectives(
+            topic,
+            discipline=discipline,
+            explicit=explicit_objectives or None,
+        )
+        result = self.backend.evaluate_teaching(
+            topic,
+            explanation,
+            objectives,
+            discipline=discipline,
+        )
         return format_teaching_evaluation(result)
 
     def _handle_grade(self, rest: str) -> str:
-        _left, submission = _split_double_colon(rest, default_left="")
-        submission = submission or rest
+        _left, submission_part = _split_double_colon(rest, default_left="")
+        submission_fields, submission = extract_inline_fields(submission_part or rest)
         if not submission.strip():
-            return "Use `grade :: <student answer>` and I will apply the rubric."
-        report = grade_with_default_rubric(submission, self.rubric)
+            return (
+                "Use `grade :: <student answer>` and I will apply the rubric.\n"
+                "Optional: `grade :: discipline=history; topic=WWI; <answer>`"
+            )
+
+        discipline = normalize_discipline(submission_fields.get("discipline"))
+        topic = submission_fields.get("topic")
+        report = self.backend.grade_submission(
+            submission,
+            self.rubric,
+            topic=topic,
+            discipline=discipline,
+        )
         return format_grade_report(report)
 
     def _handle_generate(self, rest: str) -> str:
@@ -88,16 +130,15 @@ class SecondBrainTA:
         inline_topic = kind_words[1] if len(kind_words) > 1 else ""
         fields = _parse_semicolon_fields(body)
         topic = fields.get("topic") or inline_topic or "course concept"
-        explicit_objectives = _objectives_from_text(fields.get("objectives", ""))
-        objectives = explicit_objectives or _filter_objectives(self.objectives, topic) or self.objectives
+        discipline = normalize_discipline(fields.get("discipline"))
+        explicit_objectives = objectives_from_text(fields.get("objectives", ""))
+        objectives = self.backend.suggest_objectives(
+            topic,
+            discipline=discipline,
+            explicit=explicit_objectives or None,
+        )
         examples = tuple(item.strip() for item in fields.get("examples", "").split(",") if item.strip())
         return generate_course_artifact(kind, topic, objectives, examples=examples)
-
-
-def grade_with_default_rubric(submission: str, rubric: tuple[RubricCriterion, ...]):
-    from .core import grade_submission
-
-    return grade_submission(submission, rubric)
 
 
 def _clean_slack_text(text: str) -> str:
@@ -128,29 +169,28 @@ def _parse_semicolon_fields(text: str) -> dict[str, str]:
     return fields
 
 
-def _objectives_from_text(text: str) -> tuple[LearningObjective, ...]:
-    items = [item.strip() for item in re.split(r",|\n", text) if item.strip()]
-    return tuple(
-        LearningObjective(
-            objective_id=f"custom-{index}",
-            text=item,
-            keywords=tuple(word for word in re.findall(r"[a-z0-9]+", item.lower()) if len(word) >= 4)[:6],
-        )
-        for index, item in enumerate(items, start=1)
-    )
+def extract_inline_fields(text: str) -> tuple[dict[str, str], str]:
+    fields: dict[str, str] = {}
+    remainder = text.strip()
+    while True:
+        match = re.match(r"^([a-zA-Z][\w-]*)=([^;]+);\s*", remainder)
+        if not match:
+            break
+        fields[match.group(1).lower()] = match.group(2).strip()
+        remainder = remainder[match.end() :].strip()
+    return fields, remainder
 
 
-def _filter_objectives(
-    objectives: tuple[LearningObjective, ...],
-    topic: str,
-) -> tuple[LearningObjective, ...]:
-    topic_terms = {word for word in re.findall(r"[a-z0-9]+", topic.lower()) if len(word) >= 4}
-    if not topic_terms:
-        return ()
-    matched = []
-    for objective in objectives:
-        objective_text = f"{objective.text} {' '.join(objective.keywords)}".lower()
-        if any(term in objective_text for term in topic_terms):
-            matched.append(objective)
-    return tuple(matched)
+def parse_topic_part(text: str) -> tuple[dict[str, str], str]:
+    fields, remainder = extract_inline_fields(text)
+    candidate = remainder or text.strip()
 
+    discipline_match = re.match(r"^discipline=([^\s;]+)\s+(.+)$", candidate, re.IGNORECASE)
+    if discipline_match:
+        fields.setdefault("discipline", discipline_match.group(1).strip())
+        return fields, discipline_match.group(2).strip()
+
+    if remainder:
+        return fields, remainder
+
+    return fields, text.strip()

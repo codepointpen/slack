@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Iterable
 
+from .disciplines import discipline_objective_templates
 from .models import (
     CriterionGrade,
     GradeReport,
@@ -63,9 +64,7 @@ STOPWORDS = {
 }
 
 
-def load_learning_objectives(path: str | Path) -> tuple[LearningObjective, ...]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    objectives = data.get("objectives", data if isinstance(data, list) else [])
+def _parse_objective_items(objectives: Iterable[dict]) -> tuple[LearningObjective, ...]:
     return tuple(
         LearningObjective(
             objective_id=str(item.get("id", index + 1)),
@@ -75,6 +74,102 @@ def load_learning_objectives(path: str | Path) -> tuple[LearningObjective, ...]:
         )
         for index, item in enumerate(objectives)
     )
+
+
+def load_objective_catalog(path: str | Path) -> dict[str, tuple[LearningObjective, ...]]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        return {"course": _parse_objective_items(data)}
+
+    topics = data.get("topics")
+    if isinstance(topics, dict):
+        catalog = {
+            _normalize_topic_key(topic_key): _parse_objective_items(topic_data.get("objectives", ()))
+            for topic_key, topic_data in topics.items()
+            if isinstance(topic_data, dict) and topic_data.get("objectives")
+        }
+        if catalog:
+            return catalog
+
+    objectives = data.get("objectives", ())
+    if objectives:
+        topic_key = _normalize_topic_key(str(data.get("topic", "course")))
+        return {topic_key: _parse_objective_items(objectives)}
+    return {}
+
+
+def load_learning_objectives(
+    path: str | Path,
+    topic: str | None = None,
+) -> tuple[LearningObjective, ...]:
+    catalog = load_objective_catalog(path)
+    if topic:
+        return resolve_objectives(catalog, topic)
+    if not catalog:
+        return ()
+    return next(iter(catalog.values()))
+
+
+def resolve_objectives(
+    catalog: dict[str, tuple[LearningObjective, ...]],
+    topic: str,
+    discipline: str | None = None,
+) -> tuple[LearningObjective, ...]:
+    if not catalog:
+        return default_objectives_for_topic(topic, discipline=discipline)
+
+    normalized = _normalize_topic_key(topic)
+    if normalized in catalog:
+        return catalog[normalized]
+
+    for catalog_key, objectives in catalog.items():
+        if _topics_related(catalog_key, normalized):
+            return objectives
+
+    return default_objectives_for_topic(topic, discipline=discipline)
+
+
+def default_objectives_for_topic(
+    topic: str,
+    discipline: str | None = None,
+) -> tuple[LearningObjective, ...]:
+    clean_topic = topic.strip() or "the concept"
+    templates = tuple(
+        template.replace("the topic", clean_topic).replace("the idea", clean_topic)
+        if "the topic" in template or "the idea" in template
+        else f"{template} ({clean_topic})"
+        for template in discipline_objective_templates(discipline)
+    )
+    return objectives_from_text("\n".join(templates))
+
+
+def objectives_from_text(text: str) -> tuple[LearningObjective, ...]:
+    items = [item.strip() for item in re.split(r",|\n", text) if item.strip()]
+    return tuple(
+        LearningObjective(
+            objective_id=f"custom-{index}",
+            text=item,
+            keywords=tuple(word for word in re.findall(r"[a-z0-9]+", item.lower()) if len(word) >= 4)[:6],
+        )
+        for index, item in enumerate(items, start=1)
+    )
+
+
+def _normalize_topic_key(topic: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", topic.lower())
+
+
+def _topics_related(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if left in right or right in left:
+        return True
+    shared_prefix = 0
+    for left_char, right_char in zip(left, right):
+        if left_char != right_char:
+            break
+        shared_prefix += 1
+    return shared_prefix >= 5
 
 
 def load_rubric(path: str | Path) -> tuple[RubricCriterion, ...]:
@@ -206,7 +301,8 @@ def format_teaching_evaluation(result: TeachingEvaluation) -> str:
 
     return (
         f"Mock student evaluation for *{result.topic}*\n"
-        f"*Mastery score:* {result.mastery_score}/100\n\n"
+        f"*Mastery score:* {result.mastery_score}/100\n"
+        f"*Evaluator:* {_evaluator_label(result.evaluator)}\n\n"
         f"*What you covered:*\n{covered}\n\n"
         f"*Knowledge gaps:*\n{missing}\n\n"
         f"*Strengths:*\n{strengths}\n\n"
@@ -220,6 +316,7 @@ def format_grade_report(report: GradeReport) -> str:
         "Rubric-aware grading suggestion",
         f"*Suggested score:* {report.earned:g}/{report.possible:g} ({report.percentage}%)",
         f"*Confidence:* {report.confidence}",
+        f"*Evaluator:* {_evaluator_label(report.evaluator)}",
         "",
         "*Rubric breakdown:*",
     ]
@@ -236,6 +333,12 @@ def format_grade_report(report: GradeReport) -> str:
         lines.extend(f"- {target}" for target in report.revision_targets[:5])
     lines.append("\nHuman-in-the-loop note: treat this as a suggested grade for TA/instructor review.")
     return "\n".join(lines)
+
+
+def _evaluator_label(evaluator: str) -> str:
+    if evaluator == "llm":
+        return "Semantic AI review (human should confirm)"
+    return "Keyword rules (offline fallback)"
 
 
 def _coverage_for_objective(text: str, objective: LearningObjective) -> ObjectiveCoverage:

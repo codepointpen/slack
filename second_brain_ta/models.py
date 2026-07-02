@@ -36,6 +36,7 @@ class TeachingEvaluation:
     strengths: tuple[str, ...]
     targeted_questions: tuple[str, ...]
     next_step: str
+    evaluator: str = "rules"
 
 
 @dataclass(frozen=True)
@@ -58,4 +59,5 @@ class GradeReport:
     criterion_grades: tuple[CriterionGrade, ...]
     feedback: str
     revision_targets: tuple[str, ...]
+    evaluator: str = "rules"
 

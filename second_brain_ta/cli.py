@@ -4,6 +4,9 @@ import argparse
 from pathlib import Path
 
 from .agent import SecondBrainTA
+from .env_loader import load_dotenv
+
+load_dotenv()
 from .core import (
     evaluate_teaching,
     format_grade_report,
@@ -42,7 +45,7 @@ def main() -> None:
     if args.command == "help":
         print(SecondBrainTA.from_environment().help_text())
     elif args.command == "teach":
-        objectives = load_learning_objectives(args.objectives)
+        objectives = load_learning_objectives(args.objectives, topic=args.topic)
         result = evaluate_teaching(args.text, objectives, topic=args.topic)
         print(format_teaching_evaluation(result))
     elif args.command == "grade":
@@ -51,7 +54,7 @@ def main() -> None:
         report = grade_submission(submission, rubric)
         print(format_grade_report(report))
     elif args.command == "generate":
-        objectives = load_learning_objectives(args.objectives)
+        objectives = load_learning_objectives(args.objectives, topic=args.topic)
         print(generate_course_artifact(args.kind, args.topic, objectives))
     elif args.command == "chat":
         agent = SecondBrainTA.from_environment()

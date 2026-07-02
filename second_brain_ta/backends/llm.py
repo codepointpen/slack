@@ -1,0 +1,403 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from typing import Any
+
+from ..core import (
+    _next_step,
+    grade_submission,
+    infer_keywords,
+    objectives_from_text,
+)
+from ..disciplines import discipline_objective_templates, normalize_discipline
+from ..models import (
+    CriterionGrade,
+    GradeReport,
+    LearningObjective,
+    ObjectiveCoverage,
+    RubricCriterion,
+    TeachingEvaluation,
+)
+from .base import EvaluationBackend
+
+
+def _parse_json_content(content: str) -> dict[str, Any]:
+    stripped = content.strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
+        stripped = re.sub(r"\s*```$", "", stripped)
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        pass
+
+    for match in re.finditer(r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}", stripped, re.DOTALL):
+        try:
+            return json.loads(match.group())
+        except json.JSONDecodeError:
+            continue
+
+    raise RuntimeError(f"LLM returned non-JSON content: {stripped[:200]}") from None
+
+
+def _coerce_coverage(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+        if numeric > 1.0:
+            return max(0.0, min(1.0, numeric / 100.0))
+        return max(0.0, min(1.0, numeric))
+
+    label = str(value).strip().lower()
+    if not label:
+        return 0.0
+
+    mappings = {
+        "full": 1.0,
+        "complete": 1.0,
+        "high": 0.85,
+        "strong": 0.85,
+        "mostly": 0.75,
+        "partial": 0.6,
+        "medium": 0.6,
+        "moderate": 0.6,
+        "some": 0.45,
+        "low": 0.25,
+        "minimal": 0.25,
+        "weak": 0.25,
+        "none": 0.0,
+        "missing": 0.0,
+        "no": 0.0,
+    }
+    if label in mappings:
+        return mappings[label]
+
+    try:
+        return _coerce_coverage(float(label))
+    except ValueError:
+        if "%" in label:
+            return _coerce_coverage(label.replace("%", ""))
+        return 0.0
+
+
+def _coerce_score(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+class LLMClient:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-4o-mini",
+        base_url: str = "https://api.openai.com/v1",
+        timeout: int = 60,
+    ) -> None:
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+    @classmethod
+    def from_environment(cls) -> "LLMClient | None":
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            return None
+        return cls(
+            api_key=api_key,
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip(),
+            base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").strip(),
+            timeout=int(os.getenv("OPENAI_TIMEOUT", "60")),
+        )
+
+    def chat_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                return self._chat_json_once(system_prompt, user_prompt)
+            except RuntimeError as error:
+                last_error = error
+                if attempt == 0 and "empty content" in str(error).lower():
+                    continue
+                raise
+        if last_error:
+            raise last_error
+        raise RuntimeError("LLM request failed")
+
+    def _chat_json_once(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        payload = {
+            "model": self.model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "second-brain-ta/0.1",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"LLM request failed ({error.code}): {detail}") from error
+        except urllib.error.URLError as error:
+            raise RuntimeError(f"LLM request failed: {error.reason}") from error
+
+        message = body["choices"][0]["message"]
+        content = str(message.get("content") or message.get("reasoning") or "").strip()
+        if not content:
+            raise RuntimeError("LLM returned empty content")
+        return _parse_json_content(content)
+
+
+class LLMBackend(EvaluationBackend):
+    def __init__(self, client: LLMClient) -> None:
+        self.client = client
+
+    def suggest_objectives(
+        self,
+        topic: str,
+        discipline: str | None = None,
+        explicit: tuple[LearningObjective, ...] | None = None,
+    ) -> tuple[LearningObjective, ...]:
+        if explicit:
+            return explicit
+
+        discipline_label = normalize_discipline(discipline) or "general"
+        templates = discipline_objective_templates(discipline_label)
+        system_prompt = (
+            "Return only valid JSON with this shape: "
+            '{"objectives":[{"id":"1","text":"...","keywords":["term"],"weight":1.0}]}'
+        )
+        user_prompt = (
+            f"Topic: {topic}\n"
+            f"Discipline: {discipline_label}\n"
+            "Use these teaching patterns as guidance:\n"
+            + "\n".join(f"- {template}" for template in templates)
+            + "\nCreate 3 or 4 objectives tailored to this topic."
+        )
+        data = self.client.chat_json(system_prompt, user_prompt)
+        objectives = []
+        for index, item in enumerate(data.get("objectives", []), start=1):
+            text = str(item.get("text", "")).strip()
+            if not text:
+                continue
+            keywords = tuple(str(keyword).lower() for keyword in item.get("keywords", infer_keywords(text)))
+            objectives.append(
+                LearningObjective(
+                    objective_id=str(item.get("id", f"llm-{index}")),
+                    text=text,
+                    keywords=keywords[:6],
+                    weight=float(item.get("weight", 1.0)),
+                )
+            )
+        if not objectives:
+            raise RuntimeError("LLM did not return any objectives.")
+        return tuple(objectives)
+
+    def evaluate_teaching(
+        self,
+        topic: str,
+        explanation: str,
+        objectives: tuple[LearningObjective, ...],
+        discipline: str | None = None,
+    ) -> TeachingEvaluation:
+        discipline_label = normalize_discipline(discipline) or "general"
+        objective_lines = "\n".join(
+            f"- {objective.objective_id}: {objective.text}" for objective in objectives
+        )
+        system_prompt = (
+            "Return only valid JSON with mastery_score, strengths, targeted_questions, next_step, "
+            "and objectives (each with id, coverage, matched_evidence, missing)."
+        )
+        user_prompt = (
+            f"Topic: {topic}\n"
+            f"Discipline: {discipline_label}\n"
+            f"Learning objectives:\n{objective_lines}\n\n"
+            f"TA explanation:\n{explanation}"
+        )
+        data = self.client.chat_json(system_prompt, user_prompt)
+        return _teaching_evaluation_from_llm(topic, objectives, data)
+
+    def grade_submission(
+        self,
+        submission: str,
+        rubric: tuple[RubricCriterion, ...],
+        topic: str | None = None,
+        discipline: str | None = None,
+    ) -> GradeReport:
+        if not rubric:
+            rubric = self._suggest_rubric(topic or "course concept", discipline)
+
+        discipline_label = normalize_discipline(discipline) or "general"
+        rubric_lines = "\n".join(
+            f"- {criterion.name} ({criterion.points} pts): {criterion.description}"
+            for criterion in rubric
+        )
+        system_prompt = (
+            "Return only valid JSON with earned, possible, percentage, confidence, feedback, "
+            "revision_targets, and criteria (name, earned, possible, comment, evidence, missing_keywords)."
+        )
+        user_prompt = (
+            f"Topic: {topic or 'course concept'}\n"
+            f"Discipline: {discipline_label}\n"
+            f"Rubric:\n{rubric_lines}\n\n"
+            f"Student answer:\n{submission}"
+        )
+        data = self.client.chat_json(system_prompt, user_prompt)
+        return _grade_report_from_llm(rubric, data)
+
+    def _suggest_rubric(
+        self,
+        topic: str,
+        discipline: str | None,
+    ) -> tuple[RubricCriterion, ...]:
+        discipline_label = normalize_discipline(discipline) or "general"
+        system_prompt = (
+            'Return only valid JSON with criteria: [{"name":"...","points":3,"description":"...","keywords":["term"]}]'
+        )
+        user_prompt = f"Topic: {topic}\nDiscipline: {discipline_label}\nCreate 4 criteria totaling about 15 points."
+        data = self.client.chat_json(system_prompt, user_prompt)
+        criteria = []
+        for item in data.get("criteria", []):
+            name = str(item.get("name", "")).strip()
+            if not name:
+                continue
+            description = str(item.get("description", "")).strip()
+            keywords = tuple(
+                str(keyword).lower()
+                for keyword in item.get("keywords", infer_keywords(f"{name} {description}"))
+            )
+            criteria.append(
+                RubricCriterion(
+                    name=name,
+                    points=float(item.get("points", 3)),
+                    description=description,
+                    keywords=keywords[:7],
+                )
+            )
+        if not criteria:
+            raise RuntimeError("LLM did not return rubric criteria.")
+        return tuple(criteria)
+
+
+def _teaching_evaluation_from_llm(
+    topic: str,
+    objectives: tuple[LearningObjective, ...],
+    data: dict[str, Any],
+) -> TeachingEvaluation:
+    objective_map = {objective.objective_id: objective for objective in objectives}
+    coverage_items: list[ObjectiveCoverage] = []
+    for item in data.get("objectives", []):
+        objective_id = str(item.get("id", ""))
+        objective = objective_map.get(objective_id)
+        if objective is None and objective_map:
+            objective = next(iter(objective_map.values()))
+        if objective is None:
+            continue
+        coverage = _coerce_coverage(item.get("coverage", 0))
+        matched = tuple(
+            keyword.strip()
+            for keyword in re.split(r",|;", str(item.get("matched_evidence", "")))
+            if keyword.strip()
+        )
+        missing = tuple(
+            keyword.strip()
+            for keyword in item.get("missing", [])
+            if str(keyword).strip()
+        )
+        coverage_items.append(
+            ObjectiveCoverage(
+                objective=objective,
+                matched_keywords=matched,
+                missing_keywords=missing,
+                coverage=max(0.0, min(1.0, coverage)),
+            )
+        )
+
+    if not coverage_items:
+        coverage_items = [
+            ObjectiveCoverage(
+                objective=objective,
+                matched_keywords=(),
+                missing_keywords=objective.keywords,
+                coverage=0.0,
+            )
+            for objective in objectives
+        ]
+
+    covered = tuple(item for item in coverage_items if item.coverage >= 0.45)
+    missing = tuple(item for item in coverage_items if item.coverage < 0.45)
+    mastery_score = int(max(0, min(100, round(_coerce_score(data.get("mastery_score", 0))))))
+    strengths = tuple(str(item) for item in data.get("strengths", [])[:3])
+    questions = tuple(str(item) for item in data.get("targeted_questions", [])[:3])
+    next_step = str(data.get("next_step", "")).strip() or _next_step(mastery_score, missing)
+
+    return TeachingEvaluation(
+        topic=topic,
+        mastery_score=mastery_score,
+        covered_objectives=covered,
+        missing_objectives=missing,
+        strengths=strengths,
+        targeted_questions=questions,
+        next_step=next_step,
+        evaluator="llm",
+    )
+
+
+def _grade_report_from_llm(
+    rubric: tuple[RubricCriterion, ...],
+    data: dict[str, Any],
+) -> GradeReport:
+    rubric_map = {criterion.name: criterion for criterion in rubric}
+    grades: list[CriterionGrade] = []
+    for item in data.get("criteria", []):
+        name = str(item.get("name", "")).strip()
+        criterion = rubric_map.get(name)
+        if criterion is None and rubric_map:
+            criterion = next(iter(rubric_map.values()))
+        if criterion is None:
+            continue
+        earned = _coerce_score(item.get("earned", 0))
+        grades.append(
+            CriterionGrade(
+                criterion=criterion,
+                earned=min(criterion.points, earned),
+                possible=criterion.points,
+                matched_keywords=tuple(str(keyword) for keyword in item.get("matched_keywords", [])),
+                missing_keywords=tuple(str(keyword) for keyword in item.get("missing_keywords", [])),
+                evidence=tuple(str(sentence) for sentence in item.get("evidence", [])[:3]),
+                comment=str(item.get("comment", "Graded with semantic review.")),
+            )
+        )
+
+    if not grades:
+        return grade_submission("", rubric)
+
+    earned = round(sum(grade.earned for grade in grades), 2)
+    possible = round(sum(grade.possible for grade in grades), 2)
+    percentage = int(max(0, min(100, round(_coerce_score(data.get("percentage", 0))))))
+    return GradeReport(
+        earned=earned,
+        possible=possible,
+        percentage=percentage,
+        confidence=str(data.get("confidence", "Medium - semantic review by AI")),
+        criterion_grades=tuple(grades),
+        feedback=str(data.get("feedback", "Review the rubric-aligned feedback above.")),
+        revision_targets=tuple(str(item) for item in data.get("revision_targets", [])[:5]),
+        evaluator="llm",
+    )
