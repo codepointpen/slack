@@ -89,7 +89,7 @@ class CoreTests(unittest.TestCase):
             "chiaroscuro",
             objectives,
             {
-                "mastery_score": 60,
+                "mastery_score": 0,
                 "strengths": ["Mentions contrast"],
                 "targeted_questions": ["Can you give an example?"],
                 "next_step": "Add a painting example.",
@@ -104,7 +104,8 @@ class CoreTests(unittest.TestCase):
             },
         )
         self.assertEqual(result.evaluator, "llm")
-        self.assertEqual(result.mastery_score, 60)
+        self.assertGreaterEqual(result.mastery_score, 60)
+        self.assertIn("light-dark contrast", result.covered_objectives[0].matched_keywords[0])
 
     def test_parse_topic_part_with_discipline_prefix(self) -> None:
         fields, topic = parse_topic_part("discipline=arts chiaroscuro")

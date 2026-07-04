@@ -288,7 +288,7 @@ def generate_course_artifact(
 
 def format_teaching_evaluation(result: TeachingEvaluation) -> str:
     covered = "\n".join(
-        f"- {item.objective.objective_id}: {item.objective.text}"
+        _format_covered_objective(item)
         for item in result.covered_objectives
     ) or "- None yet"
     missing = "\n".join(
@@ -297,7 +297,9 @@ def format_teaching_evaluation(result: TeachingEvaluation) -> str:
         for item in result.missing_objectives
     ) or "- None"
     strengths = "\n".join(f"- {item}" for item in result.strengths) or "- Explanation is started and ready to refine."
-    questions = "\n".join(f"- {item}" for item in result.targeted_questions)
+    questions = "\n".join(f"- {item}" for item in result.targeted_questions) or (
+        f"- Can you give a new example of {result.topic} and explain why it works?"
+    )
 
     return (
         f"Mock student evaluation for *{result.topic}*\n"
@@ -339,6 +341,13 @@ def _evaluator_label(evaluator: str) -> str:
     if evaluator == "llm":
         return "Semantic AI review (human should confirm)"
     return "Keyword rules (offline fallback)"
+
+
+def _format_covered_objective(item: ObjectiveCoverage) -> str:
+    evidence = "; ".join(item.matched_keywords[:2])
+    if evidence:
+        return f"- {item.objective.objective_id}: {item.objective.text} (evidence: {evidence})"
+    return f"- {item.objective.objective_id}: {item.objective.text}"
 
 
 def _coverage_for_objective(text: str, objective: LearningObjective) -> ObjectiveCoverage:

@@ -295,18 +295,54 @@ class LLMBackend(EvaluationBackend):
         return tuple(criteria)
 
 
+def _resolve_objective_for_item(
+    item: dict[str, Any],
+    objectives: tuple[LearningObjective, ...],
+    index: int,
+) -> LearningObjective | None:
+    if not objectives:
+        return None
+
+    objective_id = str(item.get("id", "")).strip()
+    if objective_id:
+        for objective in objectives:
+            if objective.objective_id == objective_id:
+                return objective
+        if objective_id.isdigit():
+            numeric_index = int(objective_id) - 1
+            if 0 <= numeric_index < len(objectives):
+                return objectives[numeric_index]
+
+    if 0 <= index < len(objectives):
+        return objectives[index]
+    return objectives[0]
+
+
+def _mastery_score_from_evaluation(
+    data: dict[str, Any],
+    coverage_items: tuple[ObjectiveCoverage, ...],
+) -> int:
+    llm_score = int(max(0, min(100, round(_coerce_score(data.get("mastery_score", 0))))))
+    if not coverage_items:
+        return llm_score
+
+    average_coverage = sum(item.coverage for item in coverage_items) / len(coverage_items)
+    coverage_score = int(round(average_coverage * 100))
+    if llm_score == 0 and coverage_score > 0:
+        return coverage_score
+    if llm_score > 0:
+        return llm_score
+    return coverage_score
+
+
 def _teaching_evaluation_from_llm(
     topic: str,
     objectives: tuple[LearningObjective, ...],
     data: dict[str, Any],
 ) -> TeachingEvaluation:
-    objective_map = {objective.objective_id: objective for objective in objectives}
     coverage_items: list[ObjectiveCoverage] = []
-    for item in data.get("objectives", []):
-        objective_id = str(item.get("id", ""))
-        objective = objective_map.get(objective_id)
-        if objective is None and objective_map:
-            objective = next(iter(objective_map.values()))
+    for index, item in enumerate(data.get("objectives", [])):
+        objective = _resolve_objective_for_item(item, objectives, index)
         if objective is None:
             continue
         coverage = _coerce_coverage(item.get("coverage", 0))
@@ -340,23 +376,44 @@ def _teaching_evaluation_from_llm(
             for objective in objectives
         ]
 
-    covered = tuple(item for item in coverage_items if item.coverage >= 0.45)
-    missing = tuple(item for item in coverage_items if item.coverage < 0.45)
-    mastery_score = int(max(0, min(100, round(_coerce_score(data.get("mastery_score", 0))))))
-    strengths = tuple(str(item) for item in data.get("strengths", [])[:3])
-    questions = tuple(str(item) for item in data.get("targeted_questions", [])[:3])
-    next_step = str(data.get("next_step", "")).strip() or _next_step(mastery_score, missing)
+    coverage_tuple = tuple(coverage_items)
+    covered = tuple(item for item in coverage_tuple if item.coverage >= 0.45)
+    missing_objectives = tuple(item for item in coverage_tuple if item.coverage < 0.45)
+    mastery_score = _mastery_score_from_evaluation(data, coverage_tuple)
+    strengths = tuple(
+        str(item).strip()
+        for item in data.get("strengths", [])
+        if str(item).strip()
+    )[:3]
+    questions = tuple(
+        str(item).strip()
+        for item in data.get("targeted_questions", [])
+        if str(item).strip()
+    )[:3]
+    if not questions:
+        questions = _fallback_questions(missing_objectives or coverage_tuple[:2], topic)
+    next_step = str(data.get("next_step", "")).strip() or _next_step(mastery_score, missing_objectives)
 
     return TeachingEvaluation(
         topic=topic,
         mastery_score=mastery_score,
         covered_objectives=covered,
-        missing_objectives=missing,
+        missing_objectives=missing_objectives,
         strengths=strengths,
         targeted_questions=questions,
         next_step=next_step,
         evaluator="llm",
     )
+
+
+def _fallback_questions(
+    items: tuple[ObjectiveCoverage, ...],
+    topic: str,
+) -> tuple[str, ...]:
+    from ..core import _targeted_questions
+
+    return _targeted_questions(items, topic)
+
 
 
 def _grade_report_from_llm(
