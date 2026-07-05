@@ -68,7 +68,15 @@ def handle_app_mention(event, say, client, logger):  # pragma: no cover - Slack 
     thread_ts = event.get("thread_ts") or event.get("ts")
     text = _strip_bot_mention(event.get("text", ""))
     _react(client, event, "eyes", logger)
-    response = agent.handle(text)
+    try:
+        response = agent.handle(text)
+    except Exception as error:
+        logger.exception("Failed to handle mention: %s", error)
+        response = (
+            "Something went wrong while processing that request. "
+            "If you are grading a long answer, try again after the bot restarts, "
+            "or shorten the text slightly."
+        )
     say(text=response, thread_ts=thread_ts)
 
 

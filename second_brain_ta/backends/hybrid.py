@@ -4,9 +4,9 @@ import json
 
 from ..core import resolve_objectives
 from ..models import GradeReport, LearningObjective, RubricCriterion, TeachingEvaluation
-from ..objective_cache import ObjectiveCache
+from ..objective_cache import ObjectiveCache, objectives_are_valid
 from .base import EvaluationBackend
-from .llm import LLMBackend, LLMClient
+from .llm import LLMBackend, LLMClient, _coerce_score
 from .rules import RuleBasedBackend
 
 
@@ -45,10 +45,10 @@ class HybridBackend(EvaluationBackend):
         if self.llm_backend and self.use_llm_for_unknown_objectives:
             try:
                 objectives = self.llm_backend.suggest_objectives(topic, discipline=discipline)
-                if self.objective_cache is not None:
+                if self.objective_cache is not None and objectives_are_valid(objectives):
                     self.objective_cache.put(topic, objectives, discipline=discipline)
                 return objectives
-            except RuntimeError:
+            except (RuntimeError, json.JSONDecodeError, ValueError, AttributeError):
                 pass
 
         return self.rules_backend.suggest_objectives(topic, discipline=discipline)
@@ -68,7 +68,7 @@ class HybridBackend(EvaluationBackend):
                     objectives,
                     discipline=discipline,
                 )
-            except (RuntimeError, json.JSONDecodeError, ValueError):
+            except (RuntimeError, json.JSONDecodeError, ValueError, AttributeError):
                 pass
         return self.rules_backend.evaluate_teaching(
             topic,
@@ -92,13 +92,53 @@ class HybridBackend(EvaluationBackend):
                     topic=topic,
                     discipline=discipline,
                 )
-            except (RuntimeError, json.JSONDecodeError, ValueError):
-                pass
+            except (RuntimeError, json.JSONDecodeError, ValueError, AttributeError):
+                try:
+                    return self._grade_with_llm_summary(
+                        submission,
+                        rubric,
+                        topic=topic,
+                        discipline=discipline,
+                    )
+                except (RuntimeError, json.JSONDecodeError, ValueError, AttributeError):
+                    pass
         return self.rules_backend.grade_submission(
             submission,
             rubric,
             topic=topic,
             discipline=discipline,
+        )
+
+    def _grade_with_llm_summary(
+        self,
+        submission: str,
+        rubric: tuple[RubricCriterion, ...],
+        topic: str | None = None,
+        discipline: str | None = None,
+    ) -> GradeReport:
+        if self.llm_backend is None:
+            raise RuntimeError("LLM backend is not configured.")
+
+        rules_report = self.rules_backend.grade_submission(
+            submission,
+            rubric,
+            topic=topic,
+            discipline=discipline,
+        )
+        summary = self.llm_backend.suggest_grade_summary(submission, topic, discipline)
+        percentage = int(max(0, min(100, round(_coerce_score(summary.get("percentage", rules_report.percentage))))))
+        earned = round(rules_report.possible * percentage / 100, 2) if rules_report.possible else rules_report.earned
+        feedback = str(summary.get("feedback", "")).strip() or rules_report.feedback
+        confidence = str(summary.get("confidence", "")).strip() or rules_report.confidence
+        return GradeReport(
+            earned=earned,
+            possible=rules_report.possible,
+            percentage=percentage,
+            confidence=confidence,
+            criterion_grades=rules_report.criterion_grades,
+            feedback=feedback,
+            revision_targets=rules_report.revision_targets,
+            evaluator="llm",
         )
 
     def _is_catalog_hit(self, topic: str) -> bool:

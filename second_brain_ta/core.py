@@ -143,6 +143,40 @@ def default_objectives_for_topic(
     return objectives_from_text("\n".join(templates))
 
 
+def rubric_from_objectives(objectives: Iterable[LearningObjective]) -> tuple[RubricCriterion, ...]:
+    objective_list = tuple(objectives)
+    if not objective_list:
+        return ()
+    points_each = max(2.0, round(15 / len(objective_list), 1))
+    return tuple(
+        RubricCriterion(
+            name=f"Objective {objective.objective_id}",
+            points=points_each,
+            description=objective.text,
+            keywords=objective.keywords or infer_keywords(objective.text, limit=6),
+        )
+        for objective in objective_list
+    )
+
+
+def rubric_matches_topic(rubric: Iterable[RubricCriterion], topic: str) -> bool:
+    criteria = tuple(rubric)
+    if not criteria or not topic.strip():
+        return True
+
+    topic_key = _normalize_topic_key(topic)
+    rubric_text = " ".join(f"{criterion.name} {criterion.description}" for criterion in criteria).lower()
+    rubric_key = _normalize_topic_key(rubric_text)
+
+    if topic_key and (topic_key in rubric_key or rubric_key in topic_key):
+        return True
+    if _topics_related(topic_key, "recursion") and "recurs" in rubric_text:
+        return True
+
+    topic_terms = {word for word in re.findall(r"[a-z0-9]+", topic.lower()) if len(word) >= 4}
+    return any(term in rubric_text for term in topic_terms)
+
+
 def objectives_from_text(text: str) -> tuple[LearningObjective, ...]:
     items = [item.strip() for item in re.split(r",|\n", text) if item.strip()]
     return tuple(

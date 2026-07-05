@@ -145,6 +145,63 @@ class CoreTests(unittest.TestCase):
         self.assertIn("chiaroscuro", objectives[0].text.lower())
         cache_path.unlink(missing_ok=True)
 
+    def test_llm_accepts_list_shaped_rubric_payload(self) -> None:
+        from second_brain_ta.backends.llm import LLMBackend, _items_from_llm_payload
+
+        payload = [
+            {
+                "name": "Chromosome duplication",
+                "points": 4,
+                "description": "Student explains chromosome duplication before division.",
+                "keywords": ["chromosome", "duplication"],
+            }
+        ]
+        self.assertEqual(len(_items_from_llm_payload(payload, "criteria")), 1)
+
+        class FakeClient:
+            def chat_json(self, system_prompt: str, user_prompt: str) -> list[dict]:
+                return payload
+
+        rubric = LLMBackend(FakeClient()).suggest_rubric("mitosis", "biology")  # type: ignore[arg-type]
+        self.assertEqual(rubric[0].name, "Chromosome duplication")
+
+        agent = SecondBrainTA(self.objective_catalog, self.rubric, backend=self.rules_backend)
+        response = agent.handle(
+            "grade mitosis :: discipline=biology; The cell duplicates chromosomes before dividing into two daughter cells."
+        )
+        self.assertIn("Suggested score", response)
+        self.assertNotIn("Base case", response)
+        self.assertIn("Objective", response)
+
+    def test_grade_uses_topic_rubric_for_non_recursion_topics(self) -> None:
+        agent = SecondBrainTA(self.objective_catalog, self.rubric, backend=self.rules_backend)
+        response = agent.handle(
+            "grade :: discipline=biology; topic=mitosis; The cell duplicates chromosomes before dividing into two daughter cells."
+        )
+        self.assertIn("Suggested score", response)
+        self.assertNotIn("Base case", response)
+        self.assertIn("Objective", response)
+
+    def test_rubric_matches_topic_detects_recursion_rubric(self) -> None:
+        from second_brain_ta.core import rubric_matches_topic
+
+        self.assertTrue(rubric_matches_topic(self.rubric, "recursion"))
+        self.assertFalse(rubric_matches_topic(self.rubric, "mitosis"))
+
+    def test_all_command_paths_return_output(self) -> None:
+        agent = SecondBrainTA(self.objective_catalog, self.rubric, backend=self.rules_backend)
+        cases = [
+            ("help", "help", "Second Brain TA commands"),
+            ("teach", "teach arrays :: Arrays store elements at contiguous indices.", "Mastery score"),
+            ("grade", "grade :: A base case stops recursion and each call uses a smaller input.", "Suggested score"),
+            ("generate", "generate quiz :: topic=sorting; objectives=comparison, swap", "Quiz:"),
+            ("rubric", "rubric sorting", "Assignment"),
+        ]
+        for label, command, expected in cases:
+            response = agent.handle(command)
+            self.assertTrue(response.strip(), f"{label} returned empty response")
+            self.assertIn(expected, response, msg=f"{label} missing {expected}")
+
     @patch.dict("os.environ", {"SECOND_BRAIN_EVAL_BACKEND": "rules"}, clear=False)
     def test_create_backend_falls_back_to_rules_without_api_key(self) -> None:
         from second_brain_ta.backends.hybrid import create_backend_from_environment

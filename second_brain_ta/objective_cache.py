@@ -14,6 +14,13 @@ def _cache_key(topic: str, discipline: str | None) -> str:
     return f"{discipline_key}:{topic_key}"
 
 
+def objectives_are_valid(objectives: tuple[LearningObjective, ...]) -> bool:
+    return bool(objectives) and all(
+        len(objective.text.strip()) > 15 and objective.text.strip() not in {"...", "…"}
+        for objective in objectives
+    )
+
+
 class ObjectiveCache:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -27,7 +34,7 @@ class ObjectiveCache:
 
         structured = entry.get("objectives")
         if isinstance(structured, list) and structured and isinstance(structured[0], dict):
-            return tuple(
+            objectives = tuple(
                 LearningObjective(
                     objective_id=str(item.get("id", index + 1)),
                     text=str(item["text"]),
@@ -37,10 +44,14 @@ class ObjectiveCache:
                 for index, item in enumerate(structured, start=1)
                 if item.get("text")
             )
+            if objectives_are_valid(objectives):
+                return objectives
+            return None
 
         legacy_objectives = entry.get("objective_texts") or entry.get("objectives")
         if isinstance(legacy_objectives, list):
-            return objectives_from_text("\n".join(str(item) for item in legacy_objectives))
+            objectives = objectives_from_text("\n".join(str(item) for item in legacy_objectives))
+            return objectives if objectives_are_valid(objectives) else None
         return None
 
     def put(

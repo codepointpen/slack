@@ -13,6 +13,8 @@ from .core import (
     load_objective_catalog,
     load_rubric,
     objectives_from_text,
+    rubric_from_objectives,
+    rubric_matches_topic,
 )
 from .disciplines import normalize_discipline
 from .models import LearningObjective, RubricCriterion
@@ -67,7 +69,8 @@ class SecondBrainTA:
             "*Second Brain TA commands*\n"
             "- `teach <topic> :: <your explanation>` - mock-student evaluation with knowledge gaps.\n"
             "- `teach <topic> :: discipline=arts; objectives=technique, context; <explanation>` - cross-discipline topics.\n"
-            "- `grade :: <student answer>` or `grade :: discipline=history; topic=WWI; <answer>` - rubric grading.\n"
+            "- `grade <topic> :: discipline=biology; <student answer>` - rubric grading for that topic.\n"
+            "- `grade :: discipline=history; topic=WWI; <answer>` - alternate grading format.\n"
             "- `generate <assignment|lab|quiz|lesson> :: topic=<topic>; discipline=<field>; objectives=<list>`\n\n"
             f"*Evaluation backend:* `{backend_mode}` (rules offline, hybrid/llm when `OPENAI_API_KEY` is set)\n\n"
             "*Demo examples*\n"
@@ -105,23 +108,47 @@ class SecondBrainTA:
         return format_teaching_evaluation(result)
 
     def _handle_grade(self, rest: str) -> str:
-        _left, submission_part = _split_double_colon(rest, default_left="")
+        left, submission_part = _split_double_colon(rest, default_left="")
+        topic_fields, inline_topic = parse_topic_part(left)
         submission_fields, submission = extract_inline_fields(submission_part or rest)
+        fields = {**topic_fields, **submission_fields}
+
         if not submission.strip():
             return (
-                "Use `grade :: <student answer>` and I will apply the rubric.\n"
-                "Optional: `grade :: discipline=history; topic=WWI; <answer>`"
+                "Use `grade <topic> :: <student answer>` or `grade :: discipline=biology; topic=mitosis; <answer>`.\n"
+                "Example: `grade mitosis :: discipline=biology; The cell duplicates chromosomes before dividing.`"
             )
 
-        discipline = normalize_discipline(submission_fields.get("discipline"))
-        topic = submission_fields.get("topic")
+        discipline = normalize_discipline(fields.get("discipline"))
+        topic = fields.get("topic") or inline_topic or None
+        submission = _normalize_submission(submission)
+        rubric = self._resolve_rubric(topic, discipline)
         report = self.backend.grade_submission(
             submission,
-            self.rubric,
+            rubric,
             topic=topic,
             discipline=discipline,
         )
         return format_grade_report(report)
+
+    def _resolve_rubric(
+        self,
+        topic: str | None,
+        discipline: str | None,
+    ) -> tuple[RubricCriterion, ...]:
+        if not topic or rubric_matches_topic(self.rubric, topic):
+            return self.rubric
+
+        llm_backend = getattr(self.backend, "llm_backend", None)
+        if llm_backend is not None:
+            try:
+                return llm_backend.suggest_rubric(topic, discipline)
+            except (RuntimeError, AttributeError):
+                pass
+
+        objectives = self.backend.suggest_objectives(topic, discipline=discipline)
+        generated = rubric_from_objectives(objectives)
+        return generated or self.rubric
 
     def _handle_generate(self, rest: str) -> str:
         left, body = _split_double_colon(rest, default_left="assignment")
@@ -139,6 +166,13 @@ class SecondBrainTA:
         )
         examples = tuple(item.strip() for item in fields.get("examples", "").split(",") if item.strip())
         return generate_course_artifact(kind, topic, objectives, examples=examples)
+
+
+def _normalize_submission(text: str) -> str:
+    cleaned = re.sub(r"<https?://[^>|]+(?:\|[^>]+)?>", "", text)
+    cleaned = re.sub(r"\[\d+\]", "", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
 
 
 def _clean_slack_text(text: str) -> str:
