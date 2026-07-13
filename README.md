@@ -85,7 +85,6 @@ flowchart LR
     B --> E["Education Engine"]
     E --> T["Mock Student Evaluator"]
     E --> G["Rubric Grading Assistant"]
-    E --> C["Course Artifact Generator"]
     E --> S["Course Samples and Rubrics"]
     B --> W["Slack Web API"]
 ```
