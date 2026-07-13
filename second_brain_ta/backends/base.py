@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from ..models import GradeReport, LearningObjective, RubricCriterion, TeachingEvaluation
+from ..models import GradeReport, GradingContext, LearningObjective, RubricCriterion, TeachingEvaluation
 
 
 class EvaluationBackend(ABC):
@@ -32,5 +32,6 @@ class EvaluationBackend(ABC):
         rubric: tuple[RubricCriterion, ...],
         topic: str | None = None,
         discipline: str | None = None,
+        grading_context: GradingContext | None = None,
     ) -> GradeReport:
         raise NotImplementedError

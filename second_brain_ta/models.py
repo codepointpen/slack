@@ -20,6 +20,18 @@ class RubricCriterion:
 
 
 @dataclass(frozen=True)
+class GradingContext:
+    scheme: str = ""
+    marked_examples: tuple[str, ...] = field(default_factory=tuple)
+    weights: tuple[tuple[str, float], ...] = field(default_factory=tuple)
+    image_references: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def has_guidance(self) -> bool:
+        return bool(self.scheme.strip() or self.marked_examples or self.weights or self.image_references)
+
+
+@dataclass(frozen=True)
 class ObjectiveCoverage:
     objective: LearningObjective
     matched_keywords: tuple[str, ...]

@@ -13,10 +13,9 @@ from .core import (
     load_objective_catalog,
     load_rubric,
     objectives_from_text,
-    rubric_from_objectives,
-    rubric_matches_topic,
 )
-from .disciplines import normalize_discipline
+from .disciplines import is_supported_stem_discipline, normalize_discipline
+from .grading_context import build_grading_context
 from .models import LearningObjective, RubricCriterion
 
 
@@ -60,24 +59,23 @@ class SecondBrainTA:
             return self._handle_generate(f"assignment :: topic={rest or 'course concept'}")
         return (
             "I can help with `teach`, `grade`, or `generate`.\n\n"
-            "Example: `teach discipline=arts chiaroscuro :: Caravaggio used strong light-dark contrast...`"
+            "Example: `teach recursion :: A recursive function needs a base case...`"
         )
 
     def help_text(self) -> str:
         backend_mode = os.getenv("SECOND_BRAIN_EVAL_BACKEND", "hybrid")
         return (
             "*Second Brain TA commands*\n"
-            "- `teach <topic> :: <your explanation>` - mock-student evaluation with knowledge gaps.\n"
-            "- `teach <topic> :: discipline=arts; objectives=technique, context; <explanation>` - cross-discipline topics.\n"
-            "- `grade <topic> :: discipline=biology; <student answer>` - rubric grading for that topic.\n"
-            "- `grade :: discipline=history; topic=WWI; <answer>` - alternate grading format.\n"
+            "- `teach <STEM topic> :: <your explanation>` - mock-student evaluation with knowledge gaps.\n"
+            "- `grade :: <student answer>` - STEM rubric grading with feedback.\n"
+            "- `grade :: weights=Base case 40%, Recursive progress 60%; <student answer>` - weighted grading.\n"
+            "- `grade :: rubric: <scheme>\\nstudent: <answer>` - grade from a pasted marking scheme.\n"
             "- `generate <assignment|lab|quiz|lesson> :: topic=<topic>; discipline=<field>; objectives=<list>`\n\n"
             f"*Evaluation backend:* `{backend_mode}` (rules offline, hybrid/llm when `OPENAI_API_KEY` is set)\n\n"
             "*Demo examples*\n"
             "- `teach recursion :: Recursion needs a base case and a recursive case that gets closer to it.`\n"
-            "- `teach chiaroscuro :: discipline=arts; Caravaggio used dramatic light-dark contrast to create depth.`\n"
             "- `grade :: discipline=biology; topic=mitosis; The cell duplicates chromosomes before dividing.`\n"
-            "- `generate lesson :: topic=impressionism; discipline=arts; objectives=color, light, brushwork`"
+            "- `generate lesson :: topic=Newton's laws; discipline=physics; objectives=force, acceleration, free-body diagrams`"
         )
 
     def _handle_teach(self, rest: str) -> str:
@@ -86,6 +84,8 @@ class SecondBrainTA:
         explanation_fields, explanation = extract_inline_fields(explanation_part)
         fields = {**topic_fields, **explanation_fields}
         discipline = normalize_discipline(fields.get("discipline"))
+        if not is_supported_stem_discipline(discipline):
+            return _stem_only_message()
         explicit_objectives = objectives_from_text(fields.get("objectives", ""))
 
         if not explanation:
@@ -108,47 +108,27 @@ class SecondBrainTA:
         return format_teaching_evaluation(result)
 
     def _handle_grade(self, rest: str) -> str:
-        left, submission_part = _split_double_colon(rest, default_left="")
-        topic_fields, inline_topic = parse_topic_part(left)
-        submission_fields, submission = extract_inline_fields(submission_part or rest)
-        fields = {**topic_fields, **submission_fields}
-
+        _left, submission_part = _split_double_colon(rest, default_left="")
+        submission_fields, remainder = extract_inline_fields(submission_part or rest)
+        grading_context, submission = build_grading_context(submission_fields, remainder)
         if not submission.strip():
             return (
-                "Use `grade <topic> :: <student answer>` or `grade :: discipline=biology; topic=mitosis; <answer>`.\n"
-                "Example: `grade mitosis :: discipline=biology; The cell duplicates chromosomes before dividing.`"
+                "Use `grade :: <student answer>` and I will apply the rubric.\n"
+                "Optional: `grade :: rubric: <scheme>\\nstudent: <answer>`"
             )
 
-        discipline = normalize_discipline(fields.get("discipline"))
-        topic = fields.get("topic") or inline_topic or None
-        submission = _normalize_submission(submission)
-        rubric = self._resolve_rubric(topic, discipline)
+        discipline = normalize_discipline(submission_fields.get("discipline"))
+        if not is_supported_stem_discipline(discipline):
+            return _stem_only_message()
+        topic = submission_fields.get("topic")
         report = self.backend.grade_submission(
             submission,
-            rubric,
+            self.rubric,
             topic=topic,
             discipline=discipline,
+            grading_context=grading_context,
         )
         return format_grade_report(report)
-
-    def _resolve_rubric(
-        self,
-        topic: str | None,
-        discipline: str | None,
-    ) -> tuple[RubricCriterion, ...]:
-        if not topic or rubric_matches_topic(self.rubric, topic):
-            return self.rubric
-
-        llm_backend = getattr(self.backend, "llm_backend", None)
-        if llm_backend is not None:
-            try:
-                return llm_backend.suggest_rubric(topic, discipline)
-            except (RuntimeError, AttributeError):
-                pass
-
-        objectives = self.backend.suggest_objectives(topic, discipline=discipline)
-        generated = rubric_from_objectives(objectives)
-        return generated or self.rubric
 
     def _handle_generate(self, rest: str) -> str:
         left, body = _split_double_colon(rest, default_left="assignment")
@@ -158,6 +138,8 @@ class SecondBrainTA:
         fields = _parse_semicolon_fields(body)
         topic = fields.get("topic") or inline_topic or "course concept"
         discipline = normalize_discipline(fields.get("discipline"))
+        if not is_supported_stem_discipline(discipline):
+            return _stem_only_message()
         explicit_objectives = objectives_from_text(fields.get("objectives", ""))
         objectives = self.backend.suggest_objectives(
             topic,
@@ -166,13 +148,6 @@ class SecondBrainTA:
         )
         examples = tuple(item.strip() for item in fields.get("examples", "").split(",") if item.strip())
         return generate_course_artifact(kind, topic, objectives, examples=examples)
-
-
-def _normalize_submission(text: str) -> str:
-    cleaned = re.sub(r"<https?://[^>|]+(?:\|[^>]+)?>", "", text)
-    cleaned = re.sub(r"\[\d+\]", "", cleaned)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()
 
 
 def _clean_slack_text(text: str) -> str:
@@ -228,3 +203,10 @@ def parse_topic_part(text: str) -> tuple[dict[str, str], str]:
         return fields, remainder
 
     return fields, text.strip()
+
+
+def _stem_only_message() -> str:
+    return (
+        "I am set up for STEM teaching and grading only right now. "
+        "Try a science, technology, engineering, math, computer science, biology, chemistry, or physics topic."
+    )

@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import Iterable
 
 from .disciplines import discipline_objective_templates
+from .grading_context import prepare_rubric_for_grading
 from .models import (
     CriterionGrade,
     GradeReport,
+    GradingContext,
     LearningObjective,
     ObjectiveCoverage,
     RubricCriterion,
@@ -143,40 +145,6 @@ def default_objectives_for_topic(
     return objectives_from_text("\n".join(templates))
 
 
-def rubric_from_objectives(objectives: Iterable[LearningObjective]) -> tuple[RubricCriterion, ...]:
-    objective_list = tuple(objectives)
-    if not objective_list:
-        return ()
-    points_each = max(2.0, round(15 / len(objective_list), 1))
-    return tuple(
-        RubricCriterion(
-            name=f"Objective {objective.objective_id}",
-            points=points_each,
-            description=objective.text,
-            keywords=objective.keywords or infer_keywords(objective.text, limit=6),
-        )
-        for objective in objective_list
-    )
-
-
-def rubric_matches_topic(rubric: Iterable[RubricCriterion], topic: str) -> bool:
-    criteria = tuple(rubric)
-    if not criteria or not topic.strip():
-        return True
-
-    topic_key = _normalize_topic_key(topic)
-    rubric_text = " ".join(f"{criterion.name} {criterion.description}" for criterion in criteria).lower()
-    rubric_key = _normalize_topic_key(rubric_text)
-
-    if topic_key and (topic_key in rubric_key or rubric_key in topic_key):
-        return True
-    if _topics_related(topic_key, "recursion") and "recurs" in rubric_text:
-        return True
-
-    topic_terms = {word for word in re.findall(r"[a-z0-9]+", topic.lower()) if len(word) >= 4}
-    return any(term in rubric_text for term in topic_terms)
-
-
 def objectives_from_text(text: str) -> tuple[LearningObjective, ...]:
     items = [item.strip() for item in re.split(r",|\n", text) if item.strip()]
     return tuple(
@@ -275,8 +243,9 @@ def evaluate_teaching(
 def grade_submission(
     submission: str,
     rubric: Iterable[RubricCriterion],
+    grading_context: GradingContext | None = None,
 ) -> GradeReport:
-    criteria = tuple(rubric)
+    criteria = prepare_rubric_for_grading(tuple(rubric), grading_context)
     grades = tuple(_grade_criterion(submission, criterion) for criterion in criteria)
     earned = round(sum(item.earned for item in grades), 2)
     possible = round(sum(item.possible for item in grades), 2)
@@ -421,17 +390,17 @@ def _grade_criterion(submission: str, criterion: RubricCriterion) -> CriterionGr
 
 
 def _score_curve(coverage: float, submission: str) -> float:
-    length_factor = min(1.0, max(0.55, len(tokenize(submission)) / 80))
+    length_factor = min(1.0, max(0.75, len(tokenize(submission)) / 50))
     if coverage >= 0.85:
         base = 1.0
     elif coverage >= 0.65:
-        base = 0.82
+        base = 0.9
     elif coverage >= 0.45:
-        base = 0.62
+        base = 0.75
     elif coverage >= 0.25:
-        base = 0.38
+        base = 0.55
     elif coverage > 0:
-        base = 0.2
+        base = 0.35
     else:
         base = 0.0
     return base * length_factor
@@ -488,9 +457,9 @@ def _student_feedback(grades: tuple[CriterionGrade, ...], percentage: int) -> st
     article = "an" if tone == "early" else "a"
     missing = ", ".join(weakest.missing_keywords[:3]) or "more explicit evidence"
     return (
-        f"This is {article} {tone} answer overall. The clearest area is {strongest.criterion.name}. "
-        f"The next improvement should be {weakest.criterion.name}: add {missing}, and connect it "
-        "directly to the problem requirements."
+        f"This is {article} {tone} answer overall. The suggested grade comes from visible rubric evidence, "
+        f"with the clearest credit in {strongest.criterion.name}. The main improvement is "
+        f"{weakest.criterion.name}: add or make clearer {missing}, and connect it directly to the STEM problem."
     )
 
 

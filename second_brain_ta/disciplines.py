@@ -68,6 +68,9 @@ DISCIPLINE_ALIASES: dict[str, str] = {
     "psychology": "humanities",
 }
 
+STEM_DISCIPLINES = {"stem", "cs", "biology", "chemistry", "physics"}
+NON_STEM_DISCIPLINES = {"humanities", "history", "arts", "writing"}
+
 
 def normalize_discipline(discipline: str | None) -> str | None:
     if not discipline:
@@ -82,3 +85,10 @@ def normalize_discipline(discipline: str | None) -> str | None:
 def discipline_objective_templates(discipline: str | None) -> tuple[str, ...]:
     normalized = normalize_discipline(discipline) or "general"
     return DISCIPLINE_TEMPLATES.get(normalized, DISCIPLINE_TEMPLATES["general"])
+
+
+def is_supported_stem_discipline(discipline: str | None) -> bool:
+    normalized = normalize_discipline(discipline)
+    if normalized is None:
+        return True
+    return normalized in STEM_DISCIPLINES and normalized not in NON_STEM_DISCIPLINES

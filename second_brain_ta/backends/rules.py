@@ -6,7 +6,7 @@ from ..core import (
     grade_submission,
     resolve_objectives,
 )
-from ..models import GradeReport, LearningObjective, RubricCriterion, TeachingEvaluation
+from ..models import GradeReport, GradingContext, LearningObjective, RubricCriterion, TeachingEvaluation
 from .base import EvaluationBackend
 
 
@@ -55,8 +55,9 @@ class RuleBasedBackend(EvaluationBackend):
         rubric: tuple[RubricCriterion, ...],
         topic: str | None = None,
         discipline: str | None = None,
+        grading_context: GradingContext | None = None,
     ) -> GradeReport:
-        report = grade_submission(submission, rubric)
+        report = grade_submission(submission, rubric, grading_context=grading_context)
         return GradeReport(
             earned=report.earned,
             possible=report.possible,
